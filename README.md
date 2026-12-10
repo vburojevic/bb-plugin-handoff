@@ -13,7 +13,7 @@ Hand a bb thread off to Codex, Claude Code, Kimi, opencode, Cursor and more,<br>
 or adopt a terminal session that never ran in bb at all.
 
 <a href="https://github.com/vburojevic/bb-plugin-handoff/releases/latest"><img src="https://img.shields.io/github/v/release/vburojevic/bb-plugin-handoff?style=flat-square&color=57606a&label=release" alt="Latest release"></a>
-<a href="https://getbb.app"><img src="https://img.shields.io/badge/bb-%E2%89%A5%200.49-57606a?style=flat-square" alt="Requires bb 0.49 or newer"></a>
+<a href="https://getbb.app"><img src="https://img.shields.io/badge/bb-%E2%89%A5%200.51-57606a?style=flat-square" alt="Requires bb 0.51 or newer"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-57606a?style=flat-square" alt="MIT license"></a>
 <a href="https://github.com/get-bb/marketplace"><img src="https://img.shields.io/badge/BB%20Community-marketplace-57606a?style=flat-square" alt="Listed in the BB Community marketplace"></a>
 
@@ -41,7 +41,7 @@ bb plugin install git:https://github.com/vburojevic/bb-plugin-handoff.git
 ```
 
 > [!NOTE]
-> Requires bb 0.49 or newer. No keys, no configuration, no external services: it only talks to your own bb and the session files already on your disks. Older bb keeps the last release it supports, because bb only updates a plugin to a release whose engine range it meets.
+> Requires bb 0.51 or newer. No keys, no configuration, no external services: it only talks to your own bb and the session files already on your disks. Older bb keeps the last release it supports, because bb only updates a plugin to a release whose engine range it meets.
 
 ## Why
 

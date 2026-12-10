@@ -1184,8 +1184,8 @@ export default definePluginApp((app) => {
     id: "handoff-from-here",
     title: "Hand off from here",
     icon: "ArrowTurnForward",
-    run: ({ message, experimental_panel }) => {
-      const opened = experimental_panel.openTab({
+    run: ({ message, panel }) => {
+      const opened = panel.openTab({
         tab: { id: "handoff", context: { kind: "thread" }, availability: "action" },
         title: "Hand off",
         params: {
