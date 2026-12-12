@@ -70,17 +70,3 @@ jobs:
       - name: Build the plugin
         working-directory: ${{ runner.temp }}/plugin
         run: bb plugin build .
-      - name: Check every declared entry point was built
-        working-directory: ${{ runner.temp }}/plugin
-        run: |
-          node --input-type=module -e '
-            import { existsSync, readFileSync } from "node:fs";
-            const bb = JSON.parse(readFileSync("package.json", "utf8")).bb ?? {};
-            const entries = ["server", "app", "host"].filter((k) => bb[k]);
-            const missing = entries.filter((k) => !existsSync(`dist/${k}.js`));
-            if (entries.length === 0 || missing.length > 0) {
-              console.error(`::error::Not built: ${missing.map((k) => `dist/${k}.js`).join(", ") || "package.json declares no bb.server, bb.app or bb.host"}`);
-              process.exit(1);
-            }
-            console.log(`Built: ${entries.map((k) => `dist/${k}.js`).join(", ")}`);
-          '

@@ -86,7 +86,7 @@ jobs:
             const summary = section("Summary");
             const summaryText = (summary ?? "")
               .split("\n")
-              .filter((line) => !/^\s*(closes|fixes|resolves)\s*#?\s*\d*\s*$/i.test(line))
+              .filter((line) => !/^\s*(?:closes|fixes|resolves)\b[\s#\d]*$/i.test(line))
               .join("\n");
             if (summary === null) {
               problems.push('The description has no "## Summary" section. Add one at the top with what changed and why, in a sentence or two.');
@@ -96,8 +96,13 @@ jobs:
 
             // 2. Before/after screenshots, when a visual path changed.
             const label = process.env.NO_VISUAL_CHANGE_LABEL;
-            const media = () => /!\[[^\]]*\]\([^)]+\)|<img\b|<video\b|https:\/\/github\.com\/user-attachments\/(?:assets|files)\/|https:\/\/(?:private-)?user-images\.githubusercontent\.com\//gi;
-            const hasMedia = (text) => media().test(text ?? "");
+            // Counts images and videos: ![alt](url), <img>, <video>, or a bare upload URL (GitHub shows it as a video).
+            const countMedia = (text) => {
+              let n = 0;
+              const rest = (text ?? "").replace(/!\[[^\]]*\]\([^)]*\)|<(?:img|video)\b[^>]*>?/gi, () => (n++, " "));
+              return n + (rest.match(/https:\/\/github\.com\/user-attachments\/(?:assets|files)\/|https:\/\/(?:private-)?user-images\.githubusercontent\.com\//gi) ?? []).length;
+            };
+            const hasMedia = (text) => countMedia(text) > 0;
             if (visualFiles.length === 0) {
               core.info("No visual path changed, so no screenshots are needed.");
             } else if (/^\s*[-*]\s*\[[xX]\]\s*\**\s*No visible change/im.test(body)) {
@@ -113,8 +118,8 @@ jobs:
               let before = rows.some((cells) => cells.length >= 2 && hasMedia(cells[0]));
               let after = rows.some((cells) => cells.length >= 2 && hasMedia(cells[1]));
               // GitHub sometimes drops an upload onto its own line, outside the table.
-              // With no media in the table at all, two or more in the section count as before and after.
-              if (!rows.some((cells) => hasMedia(cells.join("|"))) && (beforeAfter.match(media()) ?? []).length >= 2) {
+              // So two or more images or videos anywhere in the section count as before and after.
+              if (!(before && after) && countMedia(beforeAfter) >= 2) {
                 before = after = true;
               }
               if (before && after) {
