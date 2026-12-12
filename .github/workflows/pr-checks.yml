@@ -118,8 +118,9 @@ jobs:
               let before = rows.some((cells) => cells.length >= 2 && hasMedia(cells[0]));
               let after = rows.some((cells) => cells.length >= 2 && hasMedia(cells[1]));
               // GitHub sometimes drops an upload onto its own line, outside the table.
-              // So two or more images or videos anywhere in the section count as before and after.
-              if (!(before && after) && countMedia(beforeAfter) >= 2) {
+              // Media outside the columns fill the missing column(s): one for one, two for both.
+              const inColumns = rows.filter((cells) => cells.length >= 2).reduce((n, cells) => n + countMedia(cells.join("|")), 0);
+              if (!(before && after) && countMedia(beforeAfter) - inColumns >= (before || after ? 1 : 2)) {
                 before = after = true;
               }
               if (before && after) {
