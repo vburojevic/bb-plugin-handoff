@@ -29,6 +29,13 @@ function makeFakeBb(
     pendingInteraction?: boolean;
     /** The briefing turn stops to ask something instead of answering. */
     briefingAsksQuestion?: boolean;
+    /** Profiles available on the target executor through Handoff's host worker. */
+    codexProfiles?: Array<{
+      id: string;
+      model: string | null;
+      modelProvider: string | null;
+      reasoningEffort: string | null;
+    }>;
   } = {},
 ) {
   const calls: RecordedCall[] = [];
@@ -51,6 +58,54 @@ function makeFakeBb(
   ];
 
   const bb = {
+    hosts: {
+      experimental_client: () => ({
+        call: async (
+          method: string,
+          input: Record<string, unknown>,
+          context: { hostId: string },
+        ) => {
+          record(`host:${method}`, { input, hostId: context.hostId });
+          if (method === "discoverProfiles") {
+            return {
+              codexHome: "/home/test/.codex",
+              profiles:
+                options.codexProfiles ??
+                [
+                  {
+                    id: "work",
+                    model: "gpt-work",
+                    modelProvider: "openai",
+                    reasoningEffort: "high",
+                  },
+                ],
+            };
+          }
+          if (method === "prepareProfile") {
+            return {
+              wrapperPath: `/tmp/${context.hostId}/proxy.mjs`,
+              args: ["model=\"gpt-work\""],
+            };
+          }
+          if (method === "listModels") {
+            return {
+              models: [
+                {
+                  model: "gpt-work",
+                  displayName: "GPT Work",
+                  isDefault: true,
+                  defaultReasoningEffort: "high",
+                  supportedReasoningEfforts: [
+                    { reasoningEffort: "high", description: "High" },
+                  ],
+                },
+              ],
+            };
+          }
+          throw new Error(`Unexpected Handoff host method ${method}`);
+        },
+      }),
+    },
     realtime: { publish: (channel: string, payload: unknown) => record(`realtime:${channel}`, payload) },
     storage: {
       kv: {
@@ -338,6 +393,91 @@ describe("startHandoff", () => {
       workspace: "reuse",
     });
     expect(without.briefing).toBe("off");
+  });
+
+  it("pins an explicit Codex profile in Handoff metadata and records it", async () => {
+    const { bb, calls, kv } = makeFakeBb();
+
+    const result = await startHandoff(bb, {
+      sourceThreadId: "thr_src",
+      providerId: "codex",
+      codexProfile: "work",
+      workspace: "reuse",
+    });
+
+    expect(result.codexProfile).toBe("work");
+    expect(calls).toContainEqual({
+      method: "host:discoverProfiles",
+      args: { input: null, hostId: "host_1" },
+    });
+    const spawnArgs = calls.find((call) => call.method === "threads.spawn")!.args as Record<
+      string,
+      unknown
+    >;
+    expect(spawnArgs.pluginMetadata).toEqual({ codexProfile: "work" });
+    expect(Object.hasOwn(spawnArgs, "model")).toBe(false);
+    expect(Object.hasOwn(spawnArgs, "reasoningLevel")).toBe(false);
+
+    const key = [...kv.keys()].find((entry) => entry.startsWith("handoff:"))!;
+    expect(kv.get(key)).toMatchObject({ codexProfile: "work" });
+  });
+
+  it("leaves Codex default unprofiled so ordinary model and effort choices stand", async () => {
+    const { bb, calls } = makeFakeBb();
+    const result = await startHandoff(bb, {
+      sourceThreadId: "thr_src",
+      providerId: "codex",
+      model: "gpt-5.6-sol",
+      reasoningLevel: "high",
+      workspace: "reuse",
+    });
+
+    expect(result.codexProfile).toBeNull();
+    expect(calls.some((call) => call.method === "host:discoverProfiles")).toBe(false);
+    const spawnArgs = calls.find((call) => call.method === "threads.spawn")!.args as Record<
+      string,
+      unknown
+    >;
+    expect(spawnArgs.model).toBe("gpt-5.6-sol");
+    expect(spawnArgs.reasoningLevel).toBe("high");
+    expect(Object.hasOwn(spawnArgs, "pluginMetadata")).toBe(false);
+  });
+
+  it("rejects a Codex profile unavailable on the target executor before uploading", async () => {
+    const { bb, calls } = makeFakeBb({ codexProfiles: [] });
+
+    await expect(
+      startHandoff(bb, {
+        sourceThreadId: "thr_src",
+        providerId: "codex",
+        codexProfile: "work",
+        workspace: "reuse",
+      }),
+    ).rejects.toThrow(/profile "work" is not available/);
+
+    expect(calls.some((call) => call.method === "attachments.upload")).toBe(false);
+    expect(calls.some((call) => call.method === "threads.spawn")).toBe(false);
+  });
+
+  it("passes explicit model and effort choices alongside a named Codex profile", async () => {
+    const { bb, calls } = makeFakeBb();
+
+    await startHandoff(bb, {
+      sourceThreadId: "thr_src",
+      providerId: "codex",
+      codexProfile: "work",
+      model: "gpt-other",
+      reasoningLevel: "xhigh",
+      workspace: "reuse",
+    });
+
+    const spawn = calls.find((call) => call.method === "threads.spawn")!.args as Record<
+      string,
+      unknown
+    >;
+    expect(spawn.pluginMetadata).toEqual({ codexProfile: "work" });
+    expect(spawn.model).toBe("gpt-other");
+    expect(spawn.reasoningLevel).toBe("xhigh");
   });
 
   it("verifies the receiving thread's first turn onto the history record", async () => {

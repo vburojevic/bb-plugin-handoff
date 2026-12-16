@@ -10,6 +10,8 @@ import { z } from "zod";
 import { adoptCommandSpecs, runAdoptCli } from "./adopt/cli";
 import { adoptRpcShape, createAdoptRpcHandlers } from "./adopt/rpc";
 import { captureThread } from "./capture";
+import { codexProfileIdSchema } from "./codex-profile/contract";
+import { createHandoffCodexProfiles } from "./codex-profile/service";
 import { knownModelOptions } from "./lib/model-options";
 import { providerIconTint } from "./lib/provider-icon";
 import {
@@ -117,7 +119,12 @@ export const rpcContract = defineRpcContract({
   },
   listModels: {
     input: z
-      .object({ threadId: z.string(), providerId: z.string(), machineId: z.string().optional() })
+      .object({
+        threadId: z.string(),
+        providerId: z.string(),
+        machineId: z.string().optional(),
+        codexProfile: codexProfileIdSchema.optional(),
+      })
       .strict(),
     output: z.object({
       models: z.array(
@@ -135,6 +142,27 @@ export const rpcContract = defineRpcContract({
       ),
     }),
   },
+  listProfiles: {
+    input: z
+      .object({
+        threadId: z.string(),
+        providerId: z.string(),
+        machineId: z.string().optional(),
+      })
+      .strict(),
+    output: z.object({
+      available: z.boolean(),
+      profiles: z.array(
+        z.object({
+          id: z.string(),
+          model: z.string().nullable(),
+          modelProvider: z.string().nullable(),
+          reasoningEffort: z.string().nullable(),
+        }),
+      ),
+      reason: z.string().nullable(),
+    }),
+  },
   startHandoff: {
     input: z
       .object({
@@ -147,6 +175,7 @@ export const rpcContract = defineRpcContract({
         upToSeq: upToSeqField,
         briefing: z.boolean().optional(),
         reasoningLevel: reasoningLevelSchema.optional(),
+        codexProfile: z.string().min(1).max(128).optional(),
       })
       .strict(),
     output: z.object({
@@ -163,6 +192,7 @@ export const rpcContract = defineRpcContract({
       crossMachine: z.boolean(),
       patchPath: z.string().nullable(),
       notes: z.array(z.string()),
+      codexProfile: z.string().nullable(),
     }),
   },
   history: {
@@ -176,6 +206,7 @@ export const rpcContract = defineRpcContract({
           targetProvider: z.string(),
           model: z.string().nullable(),
           reasoningLevel: reasoningLevelSchema.nullable().optional(),
+          codexProfile: z.string().nullable().optional(),
           workspace: workspaceModeSchema,
           at: z.number(),
           verification: z.enum(["pending", "confirmed", "failed"]).optional(),
@@ -210,6 +241,11 @@ async function threadLocation(
 }
 
 export default async function plugin(bb: BbPluginApi) {
+  const codexProfiles = createHandoffCodexProfiles(bb);
+  bb.providers.experimental_contributeEnv("codex", ({ threadId, hostId }) =>
+    codexProfiles.envForThread({ threadId, hostId }),
+  );
+
   // Settle any handoff waiting on its source thread's briefing turn, and
   // verify fresh handoff targets when their first turn finishes.
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
@@ -312,7 +348,32 @@ export default async function plugin(bb: BbPluginApi) {
         truncated,
       };
     },
-    async listModels({ threadId, providerId, machineId }) {
+    async listModels({ threadId, providerId, machineId, codexProfile }) {
+      if (providerId === "codex") {
+        let hostId: string | null = null;
+        if (machineId) {
+          const machines = await listMachines(bb).catch(() => []);
+          const target = matchMachine(machines, machineId);
+          if (!target) throw new Error(`Unknown machine "${machineId}".`);
+          hostId = target.id;
+        } else {
+          const environmentId = await environmentIdOfThread(bb, threadId);
+          if (environmentId) {
+            hostId =
+              (await bb.sdk.environments.get({ environmentId })).hostId ?? null;
+          } else {
+            try {
+              hostId = (await bb.sdk.system.config()).primaryHostId ?? null;
+            } catch {
+              hostId = null;
+            }
+          }
+        }
+        if (!hostId) throw new Error("Could not resolve the target executor for Codex models.");
+        const models = await codexProfiles.listModels(hostId, codexProfile ?? null);
+        return { models: knownModelOptions(models) };
+      }
+
       const machines = machineId ? await listMachines(bb).catch(() => []) : [];
       const target = machineId ? matchMachine(machines, machineId) : null;
       const environmentId = target ? null : await environmentIdOfThread(bb, threadId);
@@ -325,6 +386,47 @@ export default async function plugin(bb: BbPluginApi) {
       );
       return { models: knownModelOptions(options.models) };
     },
+    async listProfiles({ threadId, providerId, machineId }) {
+      if (providerId !== "codex") {
+        return {
+          available: false,
+          profiles: [],
+          reason: null,
+        };
+      }
+
+      const [location, machines] = await Promise.all([
+        threadLocation(bb, threadId),
+        machineId ? listMachines(bb).catch(() => []) : Promise.resolve([]),
+      ]);
+      let hostId = location.hostId;
+      if (machineId) {
+        const target = matchMachine(machines, machineId);
+        if (!target) {
+          return {
+            available: false,
+            profiles: [],
+            reason: `Could not resolve the selected machine "${machineId}".`,
+          };
+        }
+        hostId = target.id;
+      }
+      if (!hostId) {
+        try {
+          hostId = (await bb.sdk.system.config()).primaryHostId ?? null;
+        } catch {
+          hostId = null;
+        }
+      }
+      if (!hostId) {
+        return {
+          available: false,
+          profiles: [],
+          reason: "Could not resolve the target executor for Codex profiles.",
+        };
+      }
+      return codexProfiles.discover(hostId);
+    },
     async startHandoff({
       threadId,
       providerId,
@@ -335,6 +437,7 @@ export default async function plugin(bb: BbPluginApi) {
       upToSeq,
       briefing,
       reasoningLevel,
+      codexProfile,
     }) {
       const result = await startHandoff(bb, {
         sourceThreadId: threadId,
@@ -346,6 +449,7 @@ export default async function plugin(bb: BbPluginApi) {
         untilSeq: upToSeq,
         briefing,
         reasoningLevel,
+        codexProfile,
       });
       const where = result.crossMachine ? ` on ${result.targetMachine}` : "";
       bb.log.info(`handoff ${threadId} → ${providerId}${where} (${result.newThreadId})`);
@@ -357,6 +461,7 @@ export default async function plugin(bb: BbPluginApi) {
         crossMachine: result.crossMachine,
         patchPath: result.patchPath,
         notes: result.notes,
+        codexProfile: result.codexProfile,
       };
     },
     async history() {
@@ -374,7 +479,7 @@ export default async function plugin(bb: BbPluginApi) {
         summary:
           "Capture a thread and spawn a new thread on another provider — and optionally another machine — seeded with it",
         usage:
-          "bb handoff <thread-id|--self> --to <provider> [--machine <host>] [--model <model>] [--effort <level>] [--workspace reuse|checkout|worktree|personal] [--instructions <text>] [--up-to-seq <n>] [--briefing] [--dry-run]",
+          "bb handoff <thread-id|--self> --to <provider> [--machine <host>] [--model <model>] [--effort <level>] [--codex-profile <id>] [--workspace reuse|checkout|worktree|personal] [--instructions <text>] [--up-to-seq <n>] [--briefing] [--dry-run]",
       },
       {
         name: "export",
@@ -418,11 +523,15 @@ export default async function plugin(bb: BbPluginApi) {
           "",
           "  bb handoff <thread-id|--self> --to <provider> [--machine <host>] [--model <m>]",
           "             [--effort none|low|medium|high|xhigh|ultracode|max|ultra]",
+          "             [--codex-profile <id>]",
           "             [--workspace reuse|checkout|worktree|personal]",
           "             [--instructions <text>] [--up-to-seq <n>] [--briefing] [--dry-run]",
           "             --effort sets the new thread's thinking effort; omit to use the",
           "             target model's own default. Run `bb handoff targets` for providers,",
           "             and note that the levels a model accepts vary by model.",
+          "             --codex-profile selects a named Codex configuration file on the target",
+          "             executor and reloads the model choices from that profile. Omit this",
+          "             flag for Codex's ordinary default configuration.",
           "             --briefing asks the (idle) source agent for a handoff note first",
           "             --machine runs the new thread on another enrolled machine. The source's",
           "             uncommitted work travels with it as a patch; reuse is same-machine only,",
@@ -444,7 +553,7 @@ export default async function plugin(bb: BbPluginApi) {
         const VERIFICATION_MARK = { confirmed: "✓", failed: "✗", pending: "…" } as const;
         const lines = handoffs.map(
           (record) =>
-            `${record.verification ? VERIFICATION_MARK[record.verification] : " "} ${new Date(record.at).toISOString()}  ${record.sourceThreadId} (${record.sourceProvider}) → ${record.targetThreadId} (${record.targetProvider}${record.model ? `/${record.model}` : ""}${record.reasoningLevel ? ` @${record.reasoningLevel}` : ""}, ${record.workspace}${record.targetMachine ? ` @ ${record.targetMachine}` : ""})`,
+            `${record.verification ? VERIFICATION_MARK[record.verification] : " "} ${new Date(record.at).toISOString()}  ${record.sourceThreadId} (${record.sourceProvider}) → ${record.targetThreadId} (${record.targetProvider}${record.model ? `/${record.model}` : ""}${record.reasoningLevel ? ` @${record.reasoningLevel}` : ""}${record.codexProfile ? `, profile ${record.codexProfile}` : ""}, ${record.workspace}${record.targetMachine ? ` @ ${record.targetMachine}` : ""})`,
         );
         const legend = handoffs.some((record) => record.verification)
           ? "\n✓ pickup confirmed · ✗ not confirmed · … first turn still pending"
@@ -546,6 +655,10 @@ export default async function plugin(bb: BbPluginApi) {
           return fail(`--effort must be one of ${reasoningLevelSchema.options.join(", ")}.`);
         }
         const reasoningLevel = effort?.success ? effort.data : undefined;
+        const codexProfile = flags.get("--codex-profile") || undefined;
+        if (codexProfile && providerId && providerId !== "codex") {
+          return fail("--codex-profile can only be used with --to codex.");
+        }
         if (flags.has("--dry-run")) {
           const captured = await captureThread(bb, threadId, { untilSeq: upToSeq });
           let plan: TransferPlan;
@@ -567,6 +680,23 @@ export default async function plugin(bb: BbPluginApi) {
             plan.crossMachine && captured.environmentId
               ? await captureWorkingState(bb, captured.environmentId)
               : null;
+          if (codexProfile && providerId !== "codex") {
+            return fail("--codex-profile can only be used with --to codex.");
+          }
+          if (codexProfile) {
+            const hostId = plan.hostId ?? captured.hostId;
+            if (!hostId) {
+              return fail(`Could not resolve the target executor for Codex profile "${codexProfile}".`);
+            }
+            const discovery = await codexProfiles.discover(hostId);
+            if (!discovery.profiles.some((profile) => profile.id === codexProfile)) {
+              const detail = discovery.reason ? ` (${discovery.reason})` : "";
+              return fail(
+                `Codex profile "${codexProfile}" is not available on ${plan.hostName ?? "the target executor"}${detail}.`,
+              );
+            }
+          }
+          const profileLine = codexProfile ? `Codex profile: ${codexProfile}` : "";
           const stats = [
             `Source: ${captured.title} (${captured.providerId}, ${threadId})`,
             `Turns: ${captured.turns}, transcript entries: ${captured.entries.length}, events: ${captured.eventCount}`,
@@ -576,6 +706,7 @@ export default async function plugin(bb: BbPluginApi) {
             `Workspace: ${captured.workspacePath ?? "(none)"}`,
             `Target machine: ${plan.hostName ?? "(source machine)"}${plan.crossMachine ? " — cross-machine handoff" : ""}`,
             `Target workspace: ${plan.workspace}${plan.checkoutPath ? ` (${plan.checkoutPath})` : ""}${plan.baseBranch ? ` based on ${plan.baseBranch}` : ""}`,
+            ...(profileLine ? [profileLine] : []),
             ...(working?.dirty
               ? [
                   `Uncommitted work to carry: ${working.files.length} file(s), +${working.insertions}/-${working.deletions}${working.patch ? "" : " — NO PATCH AVAILABLE"}`,
@@ -600,6 +731,7 @@ export default async function plugin(bb: BbPluginApi) {
             extraInstructions: flags.get("--instructions"),
             untilSeq: upToSeq,
             briefing: flags.has("--briefing"),
+            codexProfile,
           });
         } catch (error) {
           if (error instanceof TransferError) return fail(error.message);
@@ -608,6 +740,7 @@ export default async function plugin(bb: BbPluginApi) {
         const where = result.crossMachine ? ` on ${result.targetMachine}` : "";
         const extra = [
           result.patchPath ? `Carried the source's uncommitted changes to ${result.patchPath}.` : "",
+          result.codexProfile ? `Codex profile: ${result.codexProfile}.` : "",
           BRIEFING_CLI_NOTE[result.briefing] ?? "",
           ...result.notes,
         ].filter(Boolean);
