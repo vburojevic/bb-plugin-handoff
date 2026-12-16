@@ -21,9 +21,14 @@ another enrolled machine, or adopt a session that lives on one.
 
 - `bb handoff --self --to <provider>` — hand off the current thread. Providers
   from `bb handoff targets` (e.g. `codex`, `claude-code`, `acp-opencode`).
-- `bb handoff <thread-id> --to <provider> [--model <model>] [--effort <level>] [--workspace reuse|worktree|personal] [--instructions <text>]`
+- `bb handoff <thread-id> --to <provider> [--model <model>] [--effort <level>] [--codex-profile <id>] [--workspace reuse|worktree|personal] [--instructions <text>]`
   — `--effort` sets the new thread's thinking effort (the levels a model
   accepts vary per model; omit it to use the target model's own default).
+- `--codex-profile <id>` selects a Codex profile available on the target
+  executor. Handoff discovers and applies the profile itself. Its model and
+  thinking choices follow the profile, while `--model` and `--effort` can
+  override the profile defaults. Omit the flag for Codex's ordinary default
+  configuration.
 - `bb handoff <thread-id|--self> --to <provider> --up-to-seq <n>` — hand off
   only the context up to one chat message (its `sourceSeqEnd`); everything
   after that message is excluded from the handoff document. This is what the

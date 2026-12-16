@@ -80,6 +80,8 @@ The panel reads bb's live catalog, so Codex, Claude Code, Kimi Code, opencode, C
 
 They are the target's own, not the source's: pick `gpt-5.6-sol` on Codex or leave it at the provider default, then choose from exactly the reasoning levels that model accepts.
 
+A Codex handoff can select a top-level profile from the target executor's `CODEX_HOME`. Handoff discovers and applies these profiles itself. Changing the profile reloads its model and thinking choices; an explicit selection overrides the profile default. Changing the target machine reloads both profiles and models for that machine.
+
 </td>
 </tr>
 <tr>
@@ -193,6 +195,7 @@ bb handoff <thread-id> --to acp-opencode \
   --model <model> --effort high --workspace worktree \
   --instructions "Finish the tests first"
 bb handoff <thread-id> --to codex --briefing     # ask the source agent for a note first
+bb handoff <thread-id> --to codex --codex-profile work
 bb handoff <thread-id> --to codex --up-to-seq <n>   # only up to one message
 bb handoff <thread-id> --to codex --machine mini    # continue on another machine
 bb handoff <thread-id> --dry-run                 # capture stats only
@@ -214,6 +217,8 @@ bb handoff adopt list --machine mini --cwd <path>   # …and over there
 ```
 
 `--effort` takes `none`, `low`, `medium`, `high`, `xhigh`, `ultracode`, `max` or `ultra`; the levels a model accepts vary by model, so omit it to use the target model's own default.
+
+`--codex-profile` selects a Codex configuration profile discovered on the target executor and uses its model catalog and defaults. `--model` and `--effort` can override those defaults for the handoff thread. Omit the profile flag for Codex's ordinary default configuration. The panel applies the same target-specific choices.
 
 </details>
 
@@ -241,7 +246,7 @@ Adding an agent means implementing `AgentAdapter` from `adopt/transcript.ts` in 
 
 ```sh
 npm install
-npm test            # 205 unit tests: capture/render, transfer planning,
+npm test            # 242 unit tests: capture/render, transfer planning,
                     # adopt engine + adapters, remote store readers, CLI guards
 npm run typecheck
 bb plugin install . # register this checkout with your bb

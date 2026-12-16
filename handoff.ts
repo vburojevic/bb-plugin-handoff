@@ -4,6 +4,11 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { CAPS, captureThread, type CapturedSession, type TranscriptEntry } from "./capture";
 import {
+  codexProfileIdSchema,
+  HANDOFF_CODEX_PROFILE_KEY,
+} from "./codex-profile/contract";
+import { createHandoffCodexProfiles } from "./codex-profile/service";
+import {
   captureWorkingState,
   deliverPatch,
   planTransfer,
@@ -49,6 +54,8 @@ export interface HandoffRequest {
    * source thread's machine.
    */
   machine?: string | null;
+  /** Optional Codex profile selection; only meaningful for providerId "codex". */
+  codexProfile?: string;
   extraInstructions?: string;
   /** Capture only events up to this seq (anchored at a chat message). */
   untilSeq?: number;
@@ -74,6 +81,8 @@ export interface HandoffRecord {
   targetProvider: string;
   model: string | null;
   reasoningLevel?: ReasoningLevel | null;
+  /** Codex profile pinned on the Handoff-created thread. */
+  codexProfile?: string | null;
   workspace: WorkspaceMode;
   at: number;
   verification?: VerificationState;
@@ -536,6 +545,8 @@ export interface HandoffResult {
   /** Where the source's uncommitted patch landed on the target machine. */
   patchPath: string | null;
   notes: string[];
+  /** Codex profile applied to the target, or null for Codex default. */
+  codexProfile: string | null;
 }
 
 /**
@@ -552,6 +563,14 @@ export interface HandoffResult {
  * first's. Fanning out to several providers is a sequence, not a race.
  */
 const inFlightHandoffs = new Set<string>();
+
+async function primaryHostId(bb: BbPluginApi): Promise<string | null> {
+  try {
+    return (await bb.sdk.system.config()).primaryHostId ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export async function startHandoff(bb: BbPluginApi, request: HandoffRequest): Promise<HandoffResult> {
   if (inFlightHandoffs.has(request.sourceThreadId)) {
@@ -591,6 +610,31 @@ async function runHandoff(
     machine: request.machine,
   });
   const environment = resolveEnvironment(transfer, captured);
+  const projectId = targetProjectId(transfer, captured);
+
+  let codexProfile: string | undefined;
+  if (request.codexProfile) {
+    if (request.providerId !== "codex") {
+      throw new TransferError('A Codex profile can only be used when --to is "codex".');
+    }
+    const parsedProfile = codexProfileIdSchema.safeParse(request.codexProfile);
+    if (!parsedProfile.success) {
+      throw new TransferError(`Invalid Codex profile id "${request.codexProfile}".`);
+    }
+    const profileHostId = transfer.hostId ?? captured.hostId ?? (await primaryHostId(bb));
+    if (!profileHostId) {
+      throw new TransferError(`Could not resolve the target executor for Codex profile "${request.codexProfile}".`);
+    }
+    const discovery = await createHandoffCodexProfiles(bb).discover(profileHostId);
+    if (!discovery.profiles.some((profile) => profile.id === parsedProfile.data)) {
+      const where = transfer.hostName ?? "the target executor";
+      const detail = discovery.reason ? ` (${discovery.reason})` : "";
+      throw new TransferError(
+        `Codex profile "${parsedProfile.data}" is not available on ${where}${detail}.`,
+      );
+    }
+    codexProfile = parsedProfile.data;
+  }
 
   // The capture snapshot is taken first, so the briefing exchange below never
   // appears in the transcript — it travels only as its own document section.
@@ -634,8 +678,6 @@ async function runHandoff(
   });
   const bytes = new TextEncoder().encode(doc);
 
-  // The new thread can only attach a document uploaded to its own project.
-  const projectId = targetProjectId(transfer, captured);
   publish("uploading");
   const uploaded = await bb.sdk.projects.attachments.upload({
     projectId,
@@ -645,28 +687,34 @@ async function runHandoff(
   });
 
   publish("spawning");
-  const thread = await bb.sdk.threads.spawn({
-    projectId,
-    providerId: request.providerId,
-    ...(request.model ? { model: request.model } : {}),
-    ...(request.reasoningLevel ? { reasoningLevel: request.reasoningLevel } : {}),
-    environment,
-    title: `${captured.untilSeq != null ? "Handoff from message" : "Handoff"}: ${captured.title}`,
-    input: [
-      {
-        type: "text",
-        text: buildIntroPrompt(captured, request, briefing != null, { transfer, patchPath }),
-        mentions: [],
-      },
-      {
-        type: "localFile",
-        path: uploaded.path,
-        name: uploaded.name,
-        sizeBytes: uploaded.sizeBytes,
-        ...(uploaded.mimeType ? { mimeType: uploaded.mimeType } : {}),
-      },
-    ],
-  });
+  const spawnThread = () =>
+    bb.sdk.threads.spawn({
+      projectId,
+      providerId: request.providerId,
+      ...(request.model ? { model: request.model } : {}),
+      ...(request.reasoningLevel ? { reasoningLevel: request.reasoningLevel } : {}),
+      environment,
+      title: `${captured.untilSeq != null ? "Handoff from message" : "Handoff"}: ${captured.title}`,
+      ...(codexProfile
+        ? { pluginMetadata: { [HANDOFF_CODEX_PROFILE_KEY]: codexProfile } }
+        : {}),
+      input: [
+        {
+          type: "text",
+          text: buildIntroPrompt(captured, request, briefing != null, { transfer, patchPath }),
+          mentions: [],
+        },
+        {
+          type: "localFile",
+          path: uploaded.path,
+          name: uploaded.name,
+          sizeBytes: uploaded.sizeBytes,
+          ...(uploaded.mimeType ? { mimeType: uploaded.mimeType } : {}),
+        },
+      ],
+    });
+
+  const thread = await spawnThread();
 
   const record: HandoffRecord = {
     sourceThreadId: request.sourceThreadId,
@@ -675,6 +723,7 @@ async function runHandoff(
     targetProvider: request.providerId,
     model: request.model ?? null,
     reasoningLevel: request.reasoningLevel ?? null,
+    codexProfile: codexProfile ?? null,
     workspace: request.workspace,
     at: Date.now(),
     verification: "pending",
@@ -699,6 +748,7 @@ async function runHandoff(
     crossMachine: transfer.crossMachine,
     patchPath,
     notes: transfer.notes,
+    codexProfile: codexProfile ?? null,
   };
 }
 

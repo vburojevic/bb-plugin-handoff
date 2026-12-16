@@ -48,6 +48,8 @@ import { cn } from "@/lib/utils";
 
 type WorkspaceMode = "reuse" | "checkout" | "worktree" | "personal";
 
+const CODEX_PROFILE_DEFAULT = "__profile_default__";
+
 interface Machine {
   id: string;
   name: string;
@@ -77,6 +79,13 @@ interface TargetProvider {
   iconTint?: ProviderIconTint | null;
 }
 
+interface CodexProfileOption {
+  id: string;
+  model: string | null;
+  modelProvider: string | null;
+  reasoningEffort: string | null;
+}
+
 interface HandoffRow {
   sourceThreadId: string;
   sourceProvider: string;
@@ -84,6 +93,7 @@ interface HandoffRow {
   targetProvider: string;
   model: string | null;
   reasoningLevel?: ReasoningLevel | null;
+  codexProfile?: string | null;
   workspace: WorkspaceMode;
   at: number;
   verification?: "pending" | "confirmed" | "failed";
@@ -321,6 +331,9 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [model, setModel] = useState<string>("__default__");
+  const [codexProfiles, setCodexProfiles] = useState<CodexProfileOption[]>([]);
+  const [codexProfile, setCodexProfile] = useState<string>(CODEX_PROFILE_DEFAULT);
+  const [profilesLoading, setProfilesLoading] = useState(false);
   /** "" while no model is resolved yet; otherwise a level that model accepts. */
   const [effort, setEffort] = useState<ReasoningLevel | "">("");
   const [workspace, setWorkspace] = useState<WorkspaceMode>("reuse");
@@ -405,20 +418,68 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
   }, [rpc, threadId, retryNonce, machineId]);
 
   useEffect(() => {
+    let cancelled = false;
+    setCodexProfiles([]);
+    setCodexProfile(CODEX_PROFILE_DEFAULT);
+    if (providerId !== "codex") {
+      setProfilesLoading(false);
+      return;
+    }
+
+    setProfilesLoading(true);
+    rpc
+      .call(
+        "listProfiles",
+        omitUndefined({ threadId, providerId, ...(machineId ? { machineId } : {}) }),
+      )
+      .then((result) => {
+        if (cancelled) return;
+        setCodexProfiles(result.available ? result.profiles : []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCodexProfiles([]);
+      })
+      .finally(() => !cancelled && setProfilesLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [rpc, threadId, providerId, machineId]);
+
+  const selectedCodexProfile =
+    providerId === "codex" &&
+    codexProfile !== CODEX_PROFILE_DEFAULT &&
+    codexProfiles.some((profile) => profile.id === codexProfile)
+      ? codexProfile
+      : null;
+
+  useEffect(() => {
     if (!providerId) return;
     let cancelled = false;
     setModels([]);
     setModel("__default__");
+    if (profilesLoading) {
+      setModelsLoading(false);
+      return;
+    }
     setModelsLoading(true);
     rpc
-      .call("listModels", { threadId, providerId, ...(machineId ? { machineId } : {}) })
+      .call(
+        "listModels",
+        omitUndefined({
+          threadId,
+          providerId,
+          ...(machineId ? { machineId } : {}),
+          ...(selectedCodexProfile ? { codexProfile: selectedCodexProfile } : {}),
+        }),
+      )
       .then((result) => !cancelled && setModels(result.models))
       .catch(() => !cancelled && setModels([]))
       .finally(() => !cancelled && setModelsLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [rpc, threadId, providerId, machineId]);
+  }, [rpc, threadId, providerId, machineId, profilesLoading, selectedCodexProfile]);
 
   const selectedProvider = useMemo(
     () => providers?.find((provider) => provider.id === providerId) ?? null,
@@ -540,6 +601,7 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
         providerId,
         ...(model !== "__default__" ? { model } : {}),
         ...(effort ? { reasoningLevel: effort } : {}),
+        ...(selectedCodexProfile ? { codexProfile: selectedCodexProfile } : {}),
         workspace,
         ...(machineId ? { machineId } : {}),
         briefing,
@@ -567,6 +629,7 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
     providerId,
     model,
     effort,
+    selectedCodexProfile,
     workspace,
     machineId,
     briefing,
@@ -808,6 +871,44 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
               )}
             </div>
 
+            {/* Codex profile: profiles discovered by Handoff on this executor. */}
+            {providerId === "codex" && profilesLoading ? (
+              <div className="flex flex-col gap-2">
+                <Label>Codex profile</Label>
+                <Skeleton className="h-9 w-full" />
+              </div>
+            ) : providerId === "codex" && codexProfiles.length > 0 ? (
+              <div className="flex flex-col gap-2 animate-in fade-in-0 duration-200">
+                <Label htmlFor="handoff-codex-profile">Codex profile</Label>
+                <Select value={codexProfile} onValueChange={setCodexProfile}>
+                  <SelectTrigger
+                    id="handoff-codex-profile"
+                    className={COARSE_POINTER_INPUT_HEIGHT_CLASS}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value={CODEX_PROFILE_DEFAULT}>
+                        Codex default
+                      </SelectItem>
+                      {codexProfiles.map((profile) => (
+                        <SelectItem key={profile.id} value={profile.id}>
+                          {profile.id}
+                          {profile.model ? ` (${profile.model})` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {selectedCodexProfile ? (
+                  <p className="text-xs leading-snug text-muted-foreground">
+                    Model and thinking choices follow this profile. Explicit choices override its defaults.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
             {/* Model */}
             {providerId && modelsLoading ? (
               <div className="flex flex-col gap-2">
@@ -1019,6 +1120,9 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
                         {row.model ? ` · ${row.model}` : ""}
                         {row.reasoningLevel
                           ? ` · ${EFFORT_LABELS[row.reasoningLevel] ?? row.reasoningLevel}`
+                          : ""}
+                        {row.codexProfile
+                          ? ` · profile ${row.codexProfile}`
                           : ""}
                       </span>
                       {row.targetMachine ? (
