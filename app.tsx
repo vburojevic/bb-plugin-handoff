@@ -12,6 +12,7 @@ import {
   useBbNavigate,
   useRealtime,
   useRpc,
+  useSettings,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "./server";
@@ -307,6 +308,7 @@ function parseScope(params: unknown): HandoffScope | null {
 function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
+  const { values, isLoading: settingsLoading } = useSettings();
 
   const initialScope = useMemo(() => parseScope(params), [params]);
   const [scopeCleared, setScopeCleared] = useState(false);
@@ -328,7 +330,8 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
   const [sourceMachineId, setSourceMachineId] = useState<string | null>(null);
   /** "" means "stay on the source machine". */
   const [machineId, setMachineId] = useState<string>("");
-  const [briefing, setBriefing] = useState(true);
+  const [briefingOverride, setBriefingOverride] = useState<boolean>();
+  const briefing = briefingOverride ?? (values?.briefingByDefault !== false);
   const [instructions, setInstructions] = useState("");
   const [pending, setPending] = useState(false);
   const [stage, setStage] = useState<string | null>(null);
@@ -937,7 +940,8 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
               type="button"
               role="checkbox"
               aria-checked={briefing}
-              onClick={() => setBriefing((value) => !value)}
+              disabled={settingsLoading}
+              onClick={() => setBriefingOverride(!briefing)}
               className={cn(
                 "flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors",
                 "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -1103,7 +1107,7 @@ function HandoffPanel({ threadId, params }: { threadId: string; params?: unknown
               </Button>
               <Button
                 onClick={() => void start()}
-                disabled={!providerId || !stats}
+                disabled={!providerId || !stats || settingsLoading}
                 className="min-w-0 max-md:pointer-coarse:h-10"
               >
                 <span className="truncate">
