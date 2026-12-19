@@ -96,6 +96,8 @@ Continue in the same working directory (uncommitted changes and all), the projec
 
 Before the transfer, the outgoing agent writes a short status note (current state, decisions made, gotchas) that travels as its own section of the document. Skipped automatically when it's mid-turn or stops to ask you something.
 
+The Hand off panel preselects the briefing checkbox. Turn off **Request a briefing by default** in Handoff's plugin settings to start with it unchecked. You can still change it for each transfer. CLI handoffs request a briefing only with `--briefing`.
+
 </td>
 </tr>
 </table>

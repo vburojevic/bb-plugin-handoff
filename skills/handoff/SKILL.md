@@ -33,6 +33,8 @@ another enrolled machine, or adopt a session that lives on one.
   the handoff document. Skipped automatically when the source thread is busy —
   so it is pointless on `--self` (that thread is busy running the command;
   put your notes in `--instructions` instead).
+  The Hand off panel's **Request a briefing by default** plugin setting controls
+  its checkbox and does not change the CLI default.
 - `bb handoff <thread-id|--self> --dry-run` — capture stats only, no thread.
 - `bb handoff export <thread-id|--self> [--out <path>]` — write the handoff
   markdown to a file for use outside bb: `codex exec - < handoff.md` or

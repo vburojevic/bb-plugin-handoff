@@ -210,6 +210,15 @@ async function threadLocation(
 }
 
 export default async function plugin(bb: BbPluginApi) {
+  bb.settings.define({
+    briefingByDefault: {
+      type: "boolean",
+      label: "Request a briefing by default",
+      description: "Preselect the briefing checkbox in the Hand off panel. You can change it for each transfer.",
+      default: true,
+    },
+  });
+
   // Settle any handoff waiting on its source thread's briefing turn, and
   // verify fresh handoff targets when their first turn finishes.
   bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
