@@ -145,6 +145,56 @@ describe("planTransfer", () => {
     const result = await plan(bb, "personal", "mini");
     expect(result).toMatchObject({ hostId: MINI.id, crossMachine: true, checkoutPath: null });
   });
+
+  it("defaults a hostless source thread (e.g. bb-harness) to the primary machine for checkout", async () => {
+    const result = await planTransfer(makeBb(), {
+      projectId: "proj_1",
+      sourceHostId: undefined,
+      sourceBranch: null,
+      hasEnvironment: false,
+      workspace: "checkout",
+    });
+    expect(result).toMatchObject({
+      hostId: MACBOOK.id,
+      hostName: MACBOOK.name,
+      crossMachine: false,
+      sourceHostName: null,
+      checkoutPath: "/Users/dev/Git/aurora",
+    });
+  });
+
+  it("falls back to the sole enrolled machine when a hostless source has no primary configured", async () => {
+    const bb = makeBb({
+      hosts: [MINI],
+      sources: [{ hostId: MINI.id, path: "/Users/mini/Git/aurora" }],
+      primaryHostId: null,
+    });
+    const result = await planTransfer(bb, {
+      projectId: "proj_1",
+      sourceHostId: undefined,
+      sourceBranch: null,
+      hasEnvironment: false,
+      workspace: "checkout",
+    });
+    expect(result).toMatchObject({
+      hostId: MINI.id,
+      hostName: MINI.name,
+      checkoutPath: "/Users/mini/Git/aurora",
+    });
+  });
+
+  it("refuses a disconnected default machine for a hostless source thread", async () => {
+    const bb = makeBb({ hosts: [{ ...MACBOOK, status: "disconnected" }], primaryHostId: MACBOOK.id });
+    await expect(
+      planTransfer(bb, {
+        projectId: "proj_1",
+        sourceHostId: undefined,
+        sourceBranch: null,
+        hasEnvironment: false,
+        workspace: "checkout",
+      }),
+    ).rejects.toThrow(/disconnected/);
+  });
 });
 
 // --- Working state ----------------------------------------------------------

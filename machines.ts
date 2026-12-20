@@ -178,6 +178,19 @@ async function hostHasBranch(
 }
 
 /**
+ * Fallback machine when a source thread has no host of its own (for example a
+ * server-side provider like `bb-harness`, or a thread whose environment was
+ * removed) and the caller did not pass `--machine`. Matches the spawn API's
+ * default by preferring bb's primary host, or the sole enrolled machine.
+ */
+function defaultTargetMachine(machines: readonly Machine[]): Machine | null {
+  return (
+    machines.find((machine) => machine.isPrimary) ??
+    (machines.length === 1 ? (machines[0] ?? null) : null)
+  );
+}
+
+/**
  * Decide where the handed-off thread runs and validate that it can. Throws
  * TransferError with an actionable message rather than letting a spawn fail
  * with a bb-internal one.
@@ -200,13 +213,13 @@ export async function planTransfer(bb: BbPluginApi, inputs: TransferInputs): Pro
       throw new TransferError(`Unknown machine "${inputs.machine}". Enrolled machines: ${known}`);
     }
   } else {
-    target = source;
+    target = source ?? defaultTargetMachine(machines);
   }
 
   const hostId = target?.id ?? inputs.sourceHostId;
   const crossMachine = Boolean(inputs.sourceHostId) && hostId !== inputs.sourceHostId;
   const notes: string[] = [];
-  if (target && crossMachine && !target.connected) {
+  if (target && (crossMachine || !inputs.sourceHostId) && !target.connected) {
     throw new TransferError(
       `${target.name} is disconnected — bring it online before handing a session to it.`,
     );
